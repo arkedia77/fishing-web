@@ -1,0 +1,967 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>🎣 방구석 낚시</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: #1a1a2e; overflow: hidden;
+    font-family: 'Segoe UI', sans-serif;
+    user-select: none; -webkit-user-select: none;
+  }
+  canvas { display: block; }
+
+  /* 도감 오버레이 */
+  #bookOverlay {
+    display: none; position: fixed; inset: 0; z-index: 100;
+    background: rgba(0,0,0,0.85); overflow-y: auto;
+    padding: 40px 20px;
+  }
+  #bookOverlay.open { display: block; }
+  .book-title {
+    text-align: center; color: #fff; font-size: 28px; font-weight: 700;
+    margin-bottom: 24px; letter-spacing: 2px;
+  }
+  .book-subtitle {
+    text-align: center; color: #8af; font-size: 14px; margin-bottom: 32px;
+  }
+  .book-grid {
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+    gap: 16px; max-width: 800px; margin: 0 auto;
+  }
+  .fish-card {
+    background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.1);
+    border-radius: 12px; padding: 16px; text-align: center;
+    transition: all 0.2s;
+  }
+  .fish-card:hover { background: rgba(255,255,255,0.1); transform: translateY(-2px); }
+  .fish-card.uncaught { opacity: 0.4; }
+  .fish-card .fish-icon { font-size: 40px; margin-bottom: 8px; }
+  .fish-card.uncaught .fish-icon { filter: brightness(0); }
+  .fish-card .fish-name { color: #fff; font-size: 13px; font-weight: 600; margin-bottom: 4px; }
+  .fish-card.uncaught .fish-name { color: #666; }
+  .fish-card .fish-info { color: #aaa; font-size: 11px; line-height: 1.5; }
+  .fish-card .rarity { font-size: 10px; font-weight: 700; letter-spacing: 1px; margin-top: 6px; }
+  .rarity-Common { color: #aaa; }
+  .rarity-Uncommon { color: #4a9; }
+  .rarity-Rare { color: #68f; }
+  .rarity-Legendary { color: #fa0; }
+  .book-close {
+    position: fixed; top: 20px; right: 20px; z-index: 101;
+    background: rgba(255,255,255,0.15); border: none; color: #fff;
+    width: 40px; height: 40px; border-radius: 50%; font-size: 20px;
+    cursor: pointer; display: none;
+  }
+  #bookOverlay.open ~ .book-close, .book-close.show { display: block; }
+
+  /* 안내 텍스트 */
+  #helpText {
+    position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%);
+    color: rgba(255,255,255,0.5); font-size: 12px; z-index: 10;
+    pointer-events: none; text-align: center;
+  }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<div id="bookOverlay"></div>
+<button class="book-close" id="bookClose" onclick="toggleBook()">✕</button>
+<div id="helpText">클릭 & 홀드로 캐스팅 · Tab: 도감</div>
+
+<script>
+// ═══════════════════════════════════════════════════
+// 🎣 방구석 낚시 — HTML5 Canvas 게임
+// ═══════════════════════════════════════════════════
+
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+
+// ── 캔버스 크기 ──
+function resize() {
+  canvas.width = window.innerWidth;
+  canvas.height = window.innerHeight;
+}
+resize();
+window.addEventListener('resize', resize);
+
+// ── 상수 ──
+const WATER_LEVEL = 0.55; // 화면 비율 (55% 지점이 수면)
+const GRAVITY = 600;
+const CAST_MAX_POWER = 500;
+const CAST_CHARGE_SPEED = 0.8;
+const BITE_WINDOW = 1.8; // 입질 후 클릭 가능 시간
+
+// ── 게임 상태 ──
+const State = {
+  IDLE: 'idle',
+  CASTING: 'casting',
+  FLYING: 'flying',
+  WAITING: 'waiting',
+  BITING: 'biting',
+  MINIGAME: 'minigame',
+  RESULT: 'result'
+};
+let state = State.IDLE;
+
+// ── 물고기 DB ──
+const FISH_DB = [
+  { id: 0,  name: '붕어',       rarity: 'Common',    emoji: '🐟', minSize: 10, maxSize: 25,  baseScore: 50,  mgSpeed: 1.5, mgSize: 0.35, desc: '어디서나 볼 수 있는 친근한 물고기' },
+  { id: 1,  name: '잉어',       rarity: 'Common',    emoji: '🐟', minSize: 20, maxSize: 50,  baseScore: 80,  mgSpeed: 1.8, mgSize: 0.32, desc: '힘이 센 민물의 대표 어종' },
+  { id: 2,  name: '송사리',     rarity: 'Common',    emoji: '🐠', minSize: 3,  maxSize: 8,   baseScore: 30,  mgSpeed: 2.0, mgSize: 0.40, desc: '작지만 빠른 작은 물고기' },
+  { id: 3,  name: '미꾸라지',   rarity: 'Common',    emoji: '🐍', minSize: 10, maxSize: 20,  baseScore: 40,  mgSpeed: 2.2, mgSize: 0.38, desc: '미끌미끌 잡기 어려운 녀석' },
+  { id: 4,  name: '메기',       rarity: 'Uncommon',  emoji: '🐡', minSize: 30, maxSize: 70,  baseScore: 150, mgSpeed: 2.0, mgSize: 0.28, desc: '밤에 활동하는 수염 달린 사냥꾼' },
+  { id: 5,  name: '쏘가리',     rarity: 'Uncommon',  emoji: '🐠', minSize: 25, maxSize: 50,  baseScore: 180, mgSpeed: 2.3, mgSize: 0.26, desc: '맑은 물에 사는 미식가의 물고기' },
+  { id: 6,  name: '무지개송어', rarity: 'Uncommon',  emoji: '🌈', minSize: 25, maxSize: 55,  baseScore: 200, mgSpeed: 2.5, mgSize: 0.25, desc: '영롱한 무지개빛 비늘의 송어' },
+  { id: 7,  name: '배스',       rarity: 'Rare',      emoji: '🐊', minSize: 30, maxSize: 60,  baseScore: 300, mgSpeed: 2.8, mgSize: 0.22, desc: '공격적인 파이터! 낚시의 꽃' },
+  { id: 8,  name: '연어',       rarity: 'Rare',      emoji: '🍣', minSize: 50, maxSize: 80,  baseScore: 350, mgSpeed: 3.0, mgSize: 0.20, desc: '강을 거슬러 올라가는 불굴의 물고기' },
+  { id: 9,  name: '황금잉어',   rarity: 'Rare',      emoji: '✨', minSize: 25, maxSize: 45,  baseScore: 400, mgSpeed: 2.5, mgSize: 0.18, desc: '전설 속 황금빛 잉어. 행운의 상징' },
+  { id: 10, name: '철갑상어',   rarity: 'Legendary', emoji: '🦈', minSize: 80, maxSize: 150, baseScore: 800, mgSpeed: 3.5, mgSize: 0.15, desc: '고대부터 살아온 살아있는 화석' },
+  { id: 11, name: '용왕의 비단잉어', rarity: 'Legendary', emoji: '🐉', minSize: 40, maxSize: 70, baseScore: 1000, mgSpeed: 4.0, mgSize: 0.12, desc: '용궁에서 올라온 전설의 물고기' },
+];
+
+const RARITY_WEIGHTS = { Common: 50, Uncommon: 30, Rare: 15, Legendary: 5 };
+const RARITY_COLORS = { Common: '#aaa', Uncommon: '#4a9', Rare: '#68f', Legendary: '#fa0' };
+
+// ── 인벤토리 (localStorage) ──
+let inventory = loadInventory();
+function loadInventory() {
+  try {
+    return JSON.parse(localStorage.getItem('fishInventory')) || {};
+  } catch { return {}; }
+}
+function saveInventory() {
+  localStorage.setItem('fishInventory', JSON.stringify(inventory));
+}
+function addToInventory(fish, size) {
+  const key = fish.id;
+  if (!inventory[key]) {
+    inventory[key] = { count: 0, maxSize: 0, totalScore: 0 };
+  }
+  const score = calcScore(fish, size);
+  inventory[key].count++;
+  inventory[key].totalScore += score;
+  if (size > inventory[key].maxSize) inventory[key].maxSize = size;
+  saveInventory();
+  return score;
+}
+function calcScore(fish, size) {
+  const ratio = (size - fish.minSize) / (fish.maxSize - fish.minSize);
+  const rarityBonus = { Common: 0, Uncommon: 50, Rare: 100, Legendary: 200 }[fish.rarity];
+  return fish.baseScore + Math.round(ratio * 50) + rarityBonus;
+}
+function getTotalCatch() {
+  return Object.values(inventory).reduce((s, v) => s + v.count, 0);
+}
+function getTotalScore() {
+  return Object.values(inventory).reduce((s, v) => s + v.totalScore, 0);
+}
+
+// ── 랜덤 물고기 뽑기 ──
+function pickRandomFish() {
+  const total = FISH_DB.reduce((s, f) => s + RARITY_WEIGHTS[f.rarity], 0);
+  let roll = Math.random() * total;
+  for (const f of FISH_DB) {
+    roll -= RARITY_WEIGHTS[f.rarity];
+    if (roll <= 0) return f;
+  }
+  return FISH_DB[0];
+}
+function randomSize(fish) {
+  return Math.round((fish.minSize + Math.random() * (fish.maxSize - fish.minSize)) * 10) / 10;
+}
+
+// ── 게임 변수 ──
+let castPower = 0;       // 0~1
+let mouseDown = false;
+let mouseX = 0, mouseY = 0;
+
+// 찌
+let bobber = { x: 0, y: 0, vx: 0, vy: 0, active: false };
+// 낚싯대 끝
+const rodTip = () => ({ x: canvas.width * 0.22, y: waterY() - 60 });
+
+// 대기
+let waitTimer = 0;
+let biteTimer = 0;
+let fakeBiteTime = 0;
+let fakeBiting = false;
+let fakeBiteElapsed = 0;
+
+// 현재 물고기
+let currentFish = null;
+let currentSize = 0;
+
+// 미니게임
+let mg = {
+  fishY: 0.5,         // 물고기 위치 (0~1)
+  fishVy: 0,
+  barY: 0.5,          // 플레이어 바 (0~1)
+  barVy: 0,
+  barSize: 0.2,       // 바 크기
+  progress: 0,        // 0~1 → 1이면 성공
+  decay: 0.003,       // 바 밖일 때 감소
+  fishSpeed: 2,
+  fishTarget: 0.5,
+  changeTimer: 0,
+};
+
+// 결과
+let resultFish = null;
+let resultSize = 0;
+let resultScore = 0;
+let resultSuccess = false;
+let resultTimer = 0;
+
+// 리플
+let ripples = [];
+
+// 배경 물고기 (장식)
+let bgFish = [];
+for (let i = 0; i < 5; i++) {
+  bgFish.push({
+    x: Math.random() * 1200,
+    y: 0,
+    speed: 0.3 + Math.random() * 0.5,
+    size: 8 + Math.random() * 15,
+    depth: 0.6 + Math.random() * 0.35,
+    dir: Math.random() > 0.5 ? 1 : -1,
+    wobble: Math.random() * Math.PI * 2,
+  });
+}
+
+// 구름
+let clouds = [];
+for (let i = 0; i < 4; i++) {
+  clouds.push({
+    x: Math.random() * 1400,
+    y: 30 + Math.random() * 80,
+    w: 60 + Math.random() * 100,
+    speed: 0.1 + Math.random() * 0.2,
+    opacity: 0.3 + Math.random() * 0.3,
+  });
+}
+
+// ── 유틸 ──
+function waterY() { return canvas.height * WATER_LEVEL; }
+function lerp(a, b, t) { return a + (b - a) * t; }
+function clamp(v, min, max) { return Math.max(min, Math.min(max, v)); }
+
+// ── 입력 ──
+canvas.addEventListener('mousedown', (e) => {
+  mouseX = e.clientX; mouseY = e.clientY;
+  if (state === State.IDLE) {
+    mouseDown = true;
+    castPower = 0;
+    state = State.CASTING;
+  } else if (state === State.BITING) {
+    startMinigame();
+  } else if (state === State.MINIGAME) {
+    // 미니게임에서 클릭 = 스페이스와 동일 처리 (Update에서)
+  } else if (state === State.RESULT) {
+    resultTimer += 10; // 빨리 닫기
+  }
+});
+canvas.addEventListener('mouseup', () => {
+  if (state === State.CASTING && mouseDown) {
+    launchBobber();
+  }
+  mouseDown = false;
+});
+canvas.addEventListener('mousemove', (e) => {
+  mouseX = e.clientX; mouseY = e.clientY;
+});
+
+// 터치 지원
+canvas.addEventListener('touchstart', (e) => {
+  e.preventDefault();
+  const t = e.touches[0];
+  canvas.dispatchEvent(new MouseEvent('mousedown', { clientX: t.clientX, clientY: t.clientY }));
+});
+canvas.addEventListener('touchend', (e) => {
+  e.preventDefault();
+  canvas.dispatchEvent(new MouseEvent('mouseup'));
+});
+canvas.addEventListener('touchmove', (e) => {
+  e.preventDefault();
+  const t = e.touches[0];
+  canvas.dispatchEvent(new MouseEvent('mousemove', { clientX: t.clientX, clientY: t.clientY }));
+});
+
+// 키보드
+let spaceDown = false;
+document.addEventListener('keydown', (e) => {
+  if (e.code === 'Space') { spaceDown = true; e.preventDefault(); }
+  if (e.code === 'Tab') { e.preventDefault(); toggleBook(); }
+  if (e.code === 'Escape') {
+    if (document.getElementById('bookOverlay').classList.contains('open')) toggleBook();
+    else if (state === State.WAITING || state === State.BITING) resetToIdle();
+  }
+});
+document.addEventListener('keyup', (e) => {
+  if (e.code === 'Space') spaceDown = false;
+});
+
+// ── 캐스팅 ──
+function launchBobber() {
+  state = State.FLYING;
+  const tip = rodTip();
+  const power = castPower * CAST_MAX_POWER;
+  bobber.x = tip.x;
+  bobber.y = tip.y;
+  bobber.vx = power * 0.9;
+  bobber.vy = -power * 0.7;
+  bobber.active = true;
+}
+
+// ── 입질 시작 ──
+function startBiting() {
+  state = State.BITING;
+  biteTimer = BITE_WINDOW;
+}
+
+// ── 미니게임 ──
+function startMinigame() {
+  state = State.MINIGAME;
+  mg.fishY = 0.5;
+  mg.fishVy = 0;
+  mg.barY = 0.5;
+  mg.barVy = 0;
+  mg.barSize = currentFish.mgSize;
+  mg.progress = 0.3;
+  mg.fishSpeed = currentFish.mgSpeed;
+  mg.fishTarget = Math.random();
+  mg.changeTimer = 0;
+  mg.decay = 0.002 + (currentFish.mgSpeed - 1.5) * 0.001;
+}
+
+// ── 리셋 ──
+function resetToIdle() {
+  state = State.IDLE;
+  bobber.active = false;
+  castPower = 0;
+  currentFish = null;
+  waitTimer = 0;
+  biteTimer = 0;
+  fakeBiting = false;
+}
+
+// ═══════════════════════════════════════════════════
+// 🔄 UPDATE
+// ═══════════════════════════════════════════════════
+let lastTime = 0;
+
+function update(time) {
+  const dt = lastTime ? Math.min((time - lastTime) / 1000, 0.05) : 0.016;
+  lastTime = time;
+
+  const wy = waterY();
+
+  // ── 캐스팅: 파워 충전 ──
+  if (state === State.CASTING && mouseDown) {
+    castPower += CAST_CHARGE_SPEED * dt;
+    if (castPower > 1) castPower = 1;
+  }
+
+  // ── 찌 비행 ──
+  if (state === State.FLYING) {
+    bobber.vy += GRAVITY * dt;
+    bobber.x += bobber.vx * dt;
+    bobber.y += bobber.vy * dt;
+
+    // 수면 도달
+    if (bobber.y >= wy) {
+      bobber.y = wy;
+      bobber.vx = 0;
+      bobber.vy = 0;
+      state = State.WAITING;
+      currentFish = pickRandomFish();
+      currentSize = randomSize(currentFish);
+
+      // 대기 시간 (희귀할수록 길어짐)
+      const rarityMod = { Common: 1, Uncommon: 1.3, Rare: 1.6, Legendary: 2 }[currentFish.rarity];
+      waitTimer = (3 + Math.random() * 9) * rarityMod;
+
+      // 페이크 입질 타이밍
+      fakeBiteTime = waitTimer * (0.3 + Math.random() * 0.3);
+      fakeBiting = false;
+
+      // 리플
+      ripples.push({ x: bobber.x, y: wy, r: 0, maxR: 30, opacity: 0.6 });
+    }
+  }
+
+  // ── 대기 ──
+  if (state === State.WAITING) {
+    waitTimer -= dt;
+
+    // 찌 둥둥
+    bobber.y = wy + Math.sin(time * 0.002) * 3;
+
+    // 페이크 입질
+    if (!fakeBiting && waitTimer > 2 && fakeBiteTime > 0) {
+      fakeBiteTime -= dt;
+      if (fakeBiteTime <= 0) {
+        fakeBiting = true;
+        fakeBiteElapsed = 0;
+      }
+    }
+    if (fakeBiting) {
+      fakeBiteElapsed += dt;
+      bobber.y = wy + Math.sin(fakeBiteElapsed * 25) * 5;
+      if (fakeBiteElapsed > 0.4) {
+        fakeBiting = false;
+        bobber.y = wy;
+      }
+    }
+
+    // 진짜 입질!
+    if (waitTimer <= 0) {
+      startBiting();
+    }
+  }
+
+  // ── 입질 ──
+  if (state === State.BITING) {
+    biteTimer -= dt;
+    bobber.y = wy + Math.sin(time * 0.015) * 8;
+    if (biteTimer <= 0) {
+      // 놓침
+      resultFish = currentFish;
+      resultSuccess = false;
+      resultTimer = 0;
+      state = State.RESULT;
+    }
+  }
+
+  // ── 미니게임 ──
+  if (state === State.MINIGAME) {
+    // 물고기 AI — 불규칙 이동
+    mg.changeTimer -= dt;
+    if (mg.changeTimer <= 0) {
+      mg.fishTarget = Math.random();
+      mg.changeTimer = 0.5 + Math.random() * 1.5;
+      // 레전더리는 더 자주 방향 변경
+      if (currentFish.rarity === 'Legendary') mg.changeTimer *= 0.5;
+    }
+    const fishAcc = (mg.fishTarget - mg.fishY) * mg.fishSpeed * 3;
+    mg.fishVy += fishAcc * dt;
+    mg.fishVy *= 0.92; // 감쇠
+    mg.fishY += mg.fishVy * dt;
+    mg.fishY = clamp(mg.fishY, 0, 1);
+
+    // 플레이어 바
+    const holding = spaceDown || mouseDown;
+    if (holding) {
+      mg.barVy -= 3.5 * dt;
+    } else {
+      mg.barVy += 2.5 * dt;
+    }
+    mg.barVy *= 0.88;
+    mg.barY += mg.barVy * dt * 0.5;
+    mg.barY = clamp(mg.barY, 0, 1);
+
+    // 판정: 물고기가 바 안에 있는가
+    const barTop = mg.barY - mg.barSize / 2;
+    const barBot = mg.barY + mg.barSize / 2;
+    const inBar = mg.fishY >= barTop && mg.fishY <= barBot;
+
+    if (inBar) {
+      mg.progress += 0.4 * dt;
+    } else {
+      mg.progress -= mg.decay * 60 * dt;
+    }
+    mg.progress = clamp(mg.progress, 0, 1);
+
+    // 성공!
+    if (mg.progress >= 1) {
+      resultFish = currentFish;
+      resultSize = currentSize;
+      resultSuccess = true;
+      resultScore = addToInventory(currentFish, currentSize);
+      resultTimer = 0;
+      state = State.RESULT;
+    }
+    // 실패
+    if (mg.progress <= 0) {
+      resultFish = currentFish;
+      resultSuccess = false;
+      resultTimer = 0;
+      state = State.RESULT;
+    }
+  }
+
+  // ── 결과 ──
+  if (state === State.RESULT) {
+    resultTimer += dt;
+    if (resultTimer > 3) {
+      resetToIdle();
+    }
+  }
+
+  // ── 리플 업데이트 ──
+  for (let i = ripples.length - 1; i >= 0; i--) {
+    const r = ripples[i];
+    r.r += 30 * dt;
+    r.opacity -= 0.4 * dt;
+    if (r.opacity <= 0) ripples.splice(i, 1);
+  }
+
+  // ── 배경 물고기 ──
+  bgFish.forEach(f => {
+    f.x += f.speed * f.dir;
+    f.wobble += dt * 2;
+    if (f.x > canvas.width + 50) f.dir = -1;
+    if (f.x < -50) f.dir = 1;
+    f.y = wy + (f.depth * (canvas.height - wy)) + Math.sin(f.wobble) * 8;
+  });
+
+  // ── 구름 ──
+  clouds.forEach(c => {
+    c.x += c.speed;
+    if (c.x > canvas.width + c.w) c.x = -c.w;
+  });
+}
+
+// ═══════════════════════════════════════════════════
+// 🎨 DRAW
+// ═══════════════════════════════════════════════════
+function draw(time) {
+  const W = canvas.width, H = canvas.height;
+  const wy = waterY();
+
+  // ── 하늘 ──
+  const skyGrad = ctx.createLinearGradient(0, 0, 0, wy);
+  skyGrad.addColorStop(0, '#1a1a3e');
+  skyGrad.addColorStop(0.5, '#2a3a6e');
+  skyGrad.addColorStop(1, '#4a6a9e');
+  ctx.fillStyle = skyGrad;
+  ctx.fillRect(0, 0, W, wy);
+
+  // 별
+  ctx.fillStyle = 'rgba(255,255,255,0.6)';
+  for (let i = 0; i < 30; i++) {
+    const sx = (i * 137.5 + 50) % W;
+    const sy = (i * 97.3 + 20) % (wy * 0.6);
+    const ss = 0.5 + (i % 3) * 0.5;
+    const twinkle = 0.4 + Math.sin(time * 0.001 + i) * 0.3;
+    ctx.globalAlpha = twinkle;
+    ctx.beginPath();
+    ctx.arc(sx, sy, ss, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+
+  // 구름
+  clouds.forEach(c => {
+    ctx.fillStyle = `rgba(200,210,230,${c.opacity})`;
+    ctx.beginPath();
+    ctx.ellipse(c.x, c.y, c.w * 0.5, 15, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.ellipse(c.x - c.w * 0.2, c.y - 8, c.w * 0.3, 12, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.ellipse(c.x + c.w * 0.25, c.y - 5, c.w * 0.25, 10, 0, 0, Math.PI * 2);
+    ctx.fill();
+  });
+
+  // ── 물 ──
+  const waterGrad = ctx.createLinearGradient(0, wy, 0, H);
+  waterGrad.addColorStop(0, '#1a4a7a');
+  waterGrad.addColorStop(0.3, '#0e3560');
+  waterGrad.addColorStop(1, '#061828');
+  ctx.fillStyle = waterGrad;
+  ctx.fillRect(0, wy, W, H - wy);
+
+  // 수면 파도
+  ctx.strokeStyle = 'rgba(100,180,255,0.25)';
+  ctx.lineWidth = 2;
+  for (let wave = 0; wave < 3; wave++) {
+    ctx.beginPath();
+    for (let x = 0; x <= W; x += 4) {
+      const y = wy + wave * 8 + Math.sin(x * 0.015 + time * 0.001 + wave * 2) * 4;
+      if (x === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  }
+
+  // ── 배경 물고기 (장식) ──
+  bgFish.forEach(f => {
+    ctx.save();
+    ctx.globalAlpha = 0.15 + (1 - f.depth) * 0.15;
+    ctx.translate(f.x, f.y);
+    ctx.scale(f.dir, 1);
+    // 간단한 물고기 모양
+    ctx.fillStyle = `hsl(${f.size * 10 + 180}, 50%, 60%)`;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, f.size, f.size * 0.45, 0, 0, Math.PI * 2);
+    ctx.fill();
+    // 꼬리
+    ctx.beginPath();
+    ctx.moveTo(-f.size, 0);
+    ctx.lineTo(-f.size * 1.5, -f.size * 0.4);
+    ctx.lineTo(-f.size * 1.5, f.size * 0.4);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  });
+
+  // ── 땅/잔디 ──
+  const groundY = wy - 15;
+  ctx.fillStyle = '#1a3020';
+  ctx.fillRect(0, wy - 5, W * 0.3, H - wy + 5);
+  // 잔디
+  ctx.fillStyle = '#2a5030';
+  for (let i = 0; i < 30; i++) {
+    const gx = i * (W * 0.3 / 30);
+    const gh = 8 + Math.sin(i * 0.7 + time * 0.002) * 3;
+    ctx.fillRect(gx, wy - 5 - gh, 3, gh);
+  }
+
+  // ── 캐릭터 (실루엣) ──
+  const charX = W * 0.18;
+  const charY = wy - 20;
+  drawCharacter(charX, charY, time);
+
+  // ── 낚싯줄 ──
+  if (bobber.active) {
+    const tip = rodTip();
+    ctx.strokeStyle = 'rgba(200,200,200,0.5)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(tip.x, tip.y);
+    // 자연스러운 곡선
+    const midX = (tip.x + bobber.x) / 2;
+    const midY = Math.max(tip.y, bobber.y) + 20;
+    ctx.quadraticCurveTo(midX, midY, bobber.x, bobber.y);
+    ctx.stroke();
+  }
+
+  // ── 찌 ──
+  if (bobber.active) {
+    ctx.save();
+    ctx.translate(bobber.x, bobber.y);
+    // 찌 몸체
+    ctx.fillStyle = '#ff4444';
+    ctx.beginPath();
+    ctx.ellipse(0, -6, 5, 8, 0, 0, Math.PI * 2);
+    ctx.fill();
+    // 찌 아래 막대
+    ctx.strokeStyle = '#ccc';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(0, 2);
+    ctx.lineTo(0, 14);
+    ctx.stroke();
+    ctx.restore();
+
+    // 리플
+    ripples.forEach(r => {
+      ctx.strokeStyle = `rgba(100,180,255,${r.opacity})`;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.ellipse(r.x, r.y, r.r, r.r * 0.3, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    });
+  }
+
+  // ── 입질 "!" 표시 ──
+  if (state === State.BITING) {
+    const pulseScale = 1 + Math.sin(time * 0.015) * 0.2;
+    ctx.save();
+    ctx.translate(bobber.x, bobber.y - 40);
+    ctx.scale(pulseScale, pulseScale);
+    ctx.font = 'bold 28px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#ff0';
+    ctx.strokeStyle = '#a00';
+    ctx.lineWidth = 3;
+    ctx.strokeText('!', 0, 0);
+    ctx.fillText('!', 0, 0);
+    ctx.restore();
+  }
+
+  // ── 파워 게이지 ──
+  if (state === State.CASTING) {
+    const gx = W * 0.5 - 80;
+    const gy = H - 60;
+    const gw = 160, gh = 16;
+    // 배경
+    ctx.fillStyle = 'rgba(0,0,0,0.5)';
+    ctx.roundRect(gx - 2, gy - 2, gw + 4, gh + 4, 8);
+    ctx.fill();
+    // 바
+    const fillW = gw * castPower;
+    const grad = ctx.createLinearGradient(gx, 0, gx + gw, 0);
+    grad.addColorStop(0, '#4a4');
+    grad.addColorStop(0.6, '#aa4');
+    grad.addColorStop(1, '#a44');
+    ctx.fillStyle = grad;
+    ctx.roundRect(gx, gy, fillW, gh, 6);
+    ctx.fill();
+    // 텍스트
+    ctx.fillStyle = '#fff';
+    ctx.font = '11px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(`파워 ${Math.round(castPower * 100)}%`, W * 0.5, gy - 8);
+  }
+
+  // ── 미니게임 ──
+  if (state === State.MINIGAME) {
+    drawMinigame(time);
+  }
+
+  // ── 결과 ──
+  if (state === State.RESULT && resultFish) {
+    drawResult(time);
+  }
+
+  // ── HUD ──
+  drawHUD();
+
+  // ── 대기 메시지 ──
+  if (state === State.WAITING && !fakeBiting) {
+    ctx.fillStyle = 'rgba(255,255,255,0.4)';
+    ctx.font = '13px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('물고기를 기다리는 중...', W * 0.5, H - 30);
+  }
+}
+
+// ── 캐릭터 그리기 ──
+function drawCharacter(x, y, time) {
+  ctx.save();
+  ctx.translate(x, y);
+
+  // 몸통
+  ctx.fillStyle = '#223';
+  ctx.beginPath();
+  ctx.ellipse(0, -15, 10, 18, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // 머리
+  ctx.beginPath();
+  ctx.arc(0, -40, 9, 0, Math.PI * 2);
+  ctx.fill();
+
+  // 모자
+  ctx.fillStyle = '#445';
+  ctx.beginPath();
+  ctx.ellipse(0, -47, 12, 4, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillRect(-7, -55, 14, 10);
+
+  // 낚싯대
+  const rodEnd = rodTip();
+  ctx.strokeStyle = '#654';
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.moveTo(8, -25);
+  ctx.lineTo(rodEnd.x - x, rodEnd.y - y);
+  ctx.stroke();
+
+  // 낚싯대 끝 점
+  ctx.fillStyle = '#888';
+  ctx.beginPath();
+  ctx.arc(rodEnd.x - x, rodEnd.y - y, 2, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.restore();
+}
+
+// ── 미니게임 UI ──
+function drawMinigame(time) {
+  const W = canvas.width, H = canvas.height;
+  const panelW = 50, panelH = 300;
+  const px = W - 100, py = (H - panelH) / 2;
+
+  // 배경 패널
+  ctx.fillStyle = 'rgba(0,0,0,0.7)';
+  ctx.roundRect(px - 10, py - 40, panelW + 20, panelH + 80, 12);
+  ctx.fill();
+
+  // 게이지 트랙
+  ctx.fillStyle = 'rgba(255,255,255,0.1)';
+  ctx.roundRect(px, py, panelW, panelH, 8);
+  ctx.fill();
+
+  // 초록 바 (플레이어)
+  const barH = panelH * mg.barSize;
+  const barYpx = py + (1 - mg.barY) * panelH - barH / 2;
+  ctx.fillStyle = 'rgba(80,200,120,0.5)';
+  ctx.roundRect(px, clamp(barYpx, py, py + panelH - barH), panelW, barH, 6);
+  ctx.fill();
+
+  // 물고기 아이콘
+  const fishYpx = py + (1 - mg.fishY) * panelH;
+  ctx.font = '22px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(currentFish.emoji, px + panelW / 2, fishYpx + 7);
+
+  // 진행도 바
+  const progW = panelW + 20;
+  const progY = py + panelH + 15;
+  ctx.fillStyle = 'rgba(255,255,255,0.15)';
+  ctx.roundRect(px - 10, progY, progW, 10, 4);
+  ctx.fill();
+  const progColor = mg.progress > 0.7 ? '#4a4' : mg.progress > 0.3 ? '#aa4' : '#a44';
+  ctx.fillStyle = progColor;
+  ctx.roundRect(px - 10, progY, progW * mg.progress, 10, 4);
+  ctx.fill();
+
+  // 안내
+  ctx.fillStyle = '#fff';
+  ctx.font = '11px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('클릭/스페이스 홀드!', px + panelW / 2, py - 15);
+
+  // 물고기 이름
+  ctx.fillStyle = RARITY_COLORS[currentFish.rarity];
+  ctx.font = 'bold 13px sans-serif';
+  ctx.fillText(currentFish.name, px + panelW / 2, py - 28);
+}
+
+// ── 결과 화면 ──
+function drawResult(time) {
+  const W = canvas.width, H = canvas.height;
+  const alpha = Math.min(resultTimer * 2, 0.85);
+
+  ctx.fillStyle = `rgba(0,0,0,${alpha})`;
+  ctx.fillRect(0, 0, W, H);
+
+  if (resultTimer < 0.3) return;
+
+  ctx.textAlign = 'center';
+  if (resultSuccess) {
+    // 잡았다!
+    ctx.font = 'bold 36px sans-serif';
+    ctx.fillStyle = '#fff';
+    ctx.fillText('🎣 잡았다!', W / 2, H / 2 - 60);
+
+    ctx.font = '60px sans-serif';
+    ctx.fillText(resultFish.emoji, W / 2, H / 2 + 10);
+
+    ctx.font = 'bold 22px sans-serif';
+    ctx.fillStyle = RARITY_COLORS[resultFish.rarity];
+    ctx.fillText(resultFish.name, W / 2, H / 2 + 50);
+
+    ctx.font = '16px sans-serif';
+    ctx.fillStyle = '#aaa';
+    ctx.fillText(`${resultSize}cm · +${resultScore}점`, W / 2, H / 2 + 80);
+
+    ctx.font = '10px sans-serif';
+    ctx.fillStyle = `rarity-${resultFish.rarity}`;
+    ctx.fillStyle = RARITY_COLORS[resultFish.rarity];
+    ctx.fillText(resultFish.rarity, W / 2, H / 2 + 105);
+  } else {
+    // 놓쳤다
+    ctx.font = 'bold 30px sans-serif';
+    ctx.fillStyle = '#f66';
+    ctx.fillText('놓쳤다...', W / 2, H / 2 - 20);
+
+    ctx.font = '40px sans-serif';
+    ctx.fillText(resultFish.emoji, W / 2, H / 2 + 30);
+
+    ctx.font = '15px sans-serif';
+    ctx.fillStyle = '#888';
+    ctx.fillText(`${resultFish.name}이(가) 도망갔다!`, W / 2, H / 2 + 65);
+  }
+}
+
+// ── HUD ──
+function drawHUD() {
+  ctx.fillStyle = 'rgba(0,0,0,0.4)';
+  ctx.roundRect(10, 10, 160, 50, 8);
+  ctx.fill();
+
+  ctx.fillStyle = '#fff';
+  ctx.font = 'bold 14px sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText(`🐟 ${getTotalCatch()}마리`, 22, 32);
+  ctx.fillStyle = '#fa0';
+  ctx.font = '12px sans-serif';
+  ctx.fillText(`⭐ ${getTotalScore().toLocaleString()}점`, 22, 50);
+}
+
+// ── roundRect 폴리필 ──
+if (!ctx.roundRect) {
+  CanvasRenderingContext2D.prototype.roundRect = function(x, y, w, h, r) {
+    if (typeof r === 'number') r = [r, r, r, r];
+    this.beginPath();
+    this.moveTo(x + r[0], y);
+    this.arcTo(x + w, y, x + w, y + h, r[1]);
+    this.arcTo(x + w, y + h, x, y + h, r[2]);
+    this.arcTo(x, y + h, x, y, r[3]);
+    this.arcTo(x, y, x + w, y, r[0]);
+    this.closePath();
+  };
+}
+
+// ═══════════════════════════════════════════════════
+// 📖 도감
+// ═══════════════════════════════════════════════════
+function toggleBook() {
+  const el = document.getElementById('bookOverlay');
+  const btn = document.getElementById('bookClose');
+  const isOpen = el.classList.contains('open');
+
+  if (isOpen) {
+    el.classList.remove('open');
+    btn.classList.remove('show');
+    if (state === State.IDLE) {} // 이미 idle
+  } else {
+    renderBook();
+    el.classList.add('open');
+    btn.classList.add('show');
+  }
+}
+
+function renderBook() {
+  const el = document.getElementById('bookOverlay');
+  const caught = Object.keys(inventory).length;
+
+  let html = `
+    <div class="book-title">📖 물고기 도감</div>
+    <div class="book-subtitle">${caught} / ${FISH_DB.length} 종 발견 · 총 ${getTotalCatch()}마리 · ${getTotalScore().toLocaleString()}점</div>
+    <div class="book-grid">
+  `;
+
+  FISH_DB.forEach(fish => {
+    const rec = inventory[fish.id];
+    const hasCaught = !!rec;
+
+    html += `
+      <div class="fish-card ${hasCaught ? '' : 'uncaught'}">
+        <div class="fish-icon">${fish.emoji}</div>
+        <div class="fish-name">${hasCaught ? fish.name : '???'}</div>
+        <div class="fish-info">
+          ${hasCaught
+            ? `${rec.count}회 · 최대 ${rec.maxSize}cm<br>총 ${rec.totalScore.toLocaleString()}점`
+            : `${fish.minSize}~${fish.maxSize}cm`}
+        </div>
+        <div class="rarity rarity-${fish.rarity}">${fish.rarity}</div>
+        ${hasCaught ? `<div style="color:#666;font-size:10px;margin-top:4px">${fish.desc}</div>` : ''}
+      </div>
+    `;
+  });
+
+  html += '</div>';
+  el.innerHTML = html;
+}
+
+// ═══════════════════════════════════════════════════
+// 🎮 게임 루프
+// ═══════════════════════════════════════════════════
+function gameLoop(time) {
+  update(time);
+  draw(time);
+  requestAnimationFrame(gameLoop);
+}
+requestAnimationFrame(gameLoop);
+
+</script>
+</body>
+</html>
